@@ -1,0 +1,102 @@
+WITH params AS (
+    SELECT CAST('2026-10-31' AS DATE) AS tgl_proses          -- ganti tanggal di sini saja
+),
+
+-- query 1: master loan aktif
+master_loan AS (
+    SELECT ll.L0CSNO AS ID_PIHAK_LAWAN,
+           ll.L0LNNO AS no_loan,
+           ll.L0LNPR,
+           ll.L0FCTY,
+           ll.L0FCSQ,
+           CASE WHEN ll.L0LNPR = '8'
+                THEN ((ll.L0PAMO + ll.L0TDMT) + (ll.L0PAPI - ll.L0PAIN)) * (-1)
+                ELSE ll.L0FCMT - ll.L0PAPI
+           END AS baki_debet
+    FROM "DataMasterWithDate.as400.JTSLNDTA".LLOAN ll
+    WHERE ll.PROCESS_DATE = (SELECT tgl_proses FROM params)
+      AND ll.L0STAT = 'A'
+      AND ll.L0LNPR != 'A'
+),
+
+-- query 2: fasilitas + mapping jenis penggunaan
+fasilitas AS (
+    SELECT lf.FSSTAT,
+           lf.FSBRCD,
+           lf.FSCSNO,
+           lf.FSFCTY,
+           lf.FSFCSQ,
+           lf.FSTYUS,
+           bb.KD_ANTASENA
+    FROM "DataMasterWithDate.as400.JTSLNDTA".LFSBI lf
+    LEFT JOIN "Antasena.DBANTASENA_V2.DBO".CFG_MAPPING bb
+           ON lf.FSTYUS = bb.KD_CORE
+    WHERE bb.JENIS_USAHA = '3'
+      AND bb.KD_FORM = 'K10'
+      AND bb.KD_PARAMETER = '00078'
+      AND lf.PROCESS_DATE = (SELECT tgl_proses FROM params)
+),
+
+-- query 3: golongan pihak lawan + mapping
+golongan AS (
+    SELECT mm.CUCODE,
+           mm.CUOWCO,
+           cf.KD_CORE,
+           cf.KD_ANTASENA,
+           cf.KETERANGAN
+    FROM "DataMasterWithDate.as400.JTSSEDTA".M4CUBI mm
+    LEFT JOIN "Antasena.DBANTASENA_V2.DBO".CFG_MAPPING cf
+           ON mm.CUOWCO = cf.KD_CORE
+    WHERE cf.JENIS_USAHA = '3'
+      AND cf.KD_FORM = 'P03'
+      AND cf.KD_PARAMETER = '00063'
+      AND mm.PROCESS_DATE = (SELECT tgl_proses FROM params)
+),
+
+-- query 4: limit fasilitas (LFACU) untuk kelonggaran tarik
+limit_fasilitas AS (
+    SELECT hh.FCBRCD,
+           hh.FCCSNO,
+           hh.FCFCTY,
+           hh.FCFCSQ,
+           hh.FCNWMT,
+           hh.FCCUMT
+    FROM "DataMasterWithDate.as400.JTSLNDTA".LFACU hh
+    WHERE hh.PROCESS_DATE = (SELECT tgl_proses FROM params)
+),
+detail as (
+SELECT m.ID_PIHAK_LAWAN,
+       m.no_loan,
+       m.baki_debet,
+       lf.KD_ANTASENA  AS kd_antasena_guna,
+       gol.KD_ANTASENA AS kd_antasena_golongan,
+       CASE WHEN m.L0LNPR = '9'
+            THEN (ABS(fc.FCNWMT) - fc.FCCUMT)
+            ELSE NULL
+       END AS kelonggaran_tarik_commited
+FROM master_loan m
+LEFT JOIN fasilitas lf
+       ON m.ID_PIHAK_LAWAN = lf.FSCSNO
+      AND m.L0FCTY = lf.FSFCTY
+      AND m.L0FCSQ = lf.FSFCSQ
+LEFT JOIN golongan gol
+       ON m.ID_PIHAK_LAWAN = gol.CUCODE
+LEFT JOIN limit_fasilitas fc
+       ON m.ID_PIHAK_LAWAN = fc.FCCSNO
+      AND m.L0FCTY = fc.FCFCTY
+      AND m.L0FCSQ = fc.FCFCSQ
+)
+-- Query 1 untuk mencari total baki debet berdasarkan jenis penggunaan NON BANK
+
+	SELECT kd_antasena_guna,
+    	   SUM(baki_debet) AS total_baki_debet
+	FROM detail
+	where kd_antasena_golongan != 'S122'
+	GROUP BY kd_antasena_guna
+	ORDER BY kd_antasena_guna
+
+-- Query 2 untuk mencari total kelonggaran_tarik_commited NON BANK
+--	SELECT SUM(kelonggaran_tarik_commited) AS total_kelonggaran_tarik
+--	FROM detail
+--	where kd_antasena_golongan != 'S122'
+;
